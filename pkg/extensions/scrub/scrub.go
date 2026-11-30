@@ -9,6 +9,7 @@ import (
 
 	"zotregistry.dev/zot/v2/pkg/log"
 	"zotregistry.dev/zot/v2/pkg/storage"
+	"zotregistry.dev/zot/v2/pkg/storage/errclass"
 	storageTypes "zotregistry.dev/zot/v2/pkg/storage/types"
 )
 
@@ -18,6 +19,13 @@ func RunScrubRepo(ctx context.Context, imgStore storageTypes.ImageStore, repo st
 	log.Info().Msg(execMsg)
 
 	results, err := storage.CheckRepo(ctx, repo, imgStore)
+	if errclass.IsStorageObjectMissing(err) {
+		// the generator lists the repositories when its run starts, this one was deleted since
+		log.Info().Msg("skipping scrub of " + path.Join(imgStore.RootDir(), repo) + ", the repository no longer exists")
+
+		return nil
+	}
+
 	if err != nil {
 		errMessage := "failed to run scrub for " + path.Join(imgStore.RootDir(), repo)
 		log.Error().Err(err).Msg(errMessage)

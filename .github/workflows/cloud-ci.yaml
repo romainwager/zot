@@ -1,0 +1,110 @@
+# cloud-ci.yaml - a harness for the fork romainwager/zot only; it is not part of any branch sent upstream.
+#
+# Purpose: run upstream's cloud blackbox suites on a hosted runner for a change that touches
+#          test/blackbox/cloud_only.bats, before its commit is made. The jobs are the `build` and
+#          `blackbox-cloud` jobs of upstream's ecosystem-tools.yaml and the `floci-blackbox-cloud` job of
+#          ecosystem-tools-with-floci.yaml, with the same actions at the same pins and the same make
+#          command; only the trigger differs.
+# Added:   one more step per emulator runs cloud_only.bats alone through upstream's `run-blackbox-tests`
+#          target with bats' --timing, to show what each case costs.
+# Use:     a branch `full-make/<topic>` on the fork = the stand-in commit of the change plus one commit
+#          that adds this file as .github/workflows/cloud-ci.yaml. Pushing the branch starts the run.
+name: "Blackbox cloud CI on a hosted runner (fork only)"
+on:
+  push:
+    branches:
+      - 'full-make/**'
+
+permissions: read-all
+
+jobs:
+  build:
+    name: Build binaries and tools
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build-zot-binaries
+        with:
+          make-targets: binary binary-minimal cli bench blackbox-tools
+          artifact-name: ecosystem-bins-${{ github.sha }}
+          artifact-path: |
+            bin/
+            hack/tools/
+
+  blackbox-cloud:
+    name: Blackbox cloud CI
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-prebuilt-binaries
+        with:
+          artifact-name: ecosystem-bins-${{ github.sha }}
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          cache: false
+          check-latest: true
+          go-version-file: .go-version
+      - uses: ./.github/actions/setup-ecosystem-tools
+        with:
+          with-docker: "true"
+          with-dex: "true"
+      - uses: ./.github/actions/setup-localstack
+      - name: Run cloud-only tests
+        run: |
+          make run-blackbox-cloud-ci USE_PREBUILT=1
+        env:
+          AWS_ACCESS_KEY_ID: fake
+          AWS_SECRET_ACCESS_KEY: fake
+      - name: Run cloud_only.bats alone, with the time of each case
+        if: always()
+        run: |
+          make run-blackbox-tests BATS_TEST_FILE_PATH=test/blackbox/cloud_only.bats USE_PREBUILT=1 \
+            BATS_FLAGS="--timing --print-output-on-failure"
+        env:
+          AWS_ACCESS_KEY_ID: fake
+          AWS_SECRET_ACCESS_KEY: fake
+      - uses: ./.github/actions/teardown-localstack
+        if: always()
+
+  floci-blackbox-cloud:
+    name: floci - Blackbox cloud CI
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-prebuilt-binaries
+        with:
+          artifact-name: ecosystem-bins-${{ github.sha }}
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          cache: false
+          check-latest: true
+          go-version-file: .go-version
+      - uses: ./.github/actions/setup-ecosystem-tools
+        with:
+          with-docker: "true"
+          with-dex: "true"
+      - uses: ./.github/actions/setup-floci
+      - name: Run cloud-only tests
+        run: |
+          make run-blackbox-cloud-ci USE_PREBUILT=1
+        env:
+          AWS_ACCESS_KEY_ID: fake
+          AWS_SECRET_ACCESS_KEY: fake
+      - name: Run cloud_only.bats alone, with the time of each case
+        if: always()
+        run: |
+          make run-blackbox-tests BATS_TEST_FILE_PATH=test/blackbox/cloud_only.bats USE_PREBUILT=1 \
+            BATS_FLAGS="--timing --print-output-on-failure"
+        env:
+          AWS_ACCESS_KEY_ID: fake
+          AWS_SECRET_ACCESS_KEY: fake
+      - uses: ./.github/actions/teardown-floci
+        if: always()

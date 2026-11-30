@@ -1,0 +1,104 @@
+# full-make.yaml - a harness for the fork romainwager/zot only; it is not part of any branch sent upstream.
+#
+# Purpose: upstream's CONTRIBUTING asks for a full `make` before a commit. The default goal cannot pass on
+#          macOS and does not fit the author's laptop. This runs the
+#          goals of that target on one of GitHub's hosted Linux runners, with the same preparation steps as
+#          upstream's own jobs in build.yaml and test.yaml (pinned to the same action commits). Its public
+#          run is the transcript the pull request links.
+# Use:     a branch `full-make/<topic>` on the fork = the signed candidate commit plus one commit that
+#          adds this file as .github/workflows/full-make.yaml. Pushing the branch starts the run. The
+#          branch is deleted once the run has been read; the candidate branch never holds this file.
+# Not the literal `make`: this variant runs the goals of the default target up to and including its two
+#          large test passes, with the storage emulators, in two invocations (see the steps), because a
+#          single `make` with the emulator endpoints set fails in its second test pass on TestDynamoDB
+#          (runs 45019071881, 45019073915, 45019075723 of 2026-11-22). The last two goals, test-devmode
+#          and covhtml, are not run here: the run of full-make.yaml without emulators runs the default
+#          target whole, and upstream's test.yaml runs the devmode pass in a job without emulators.
+# Not upstream's: GOFLAGS=-p=2 (a hosted runner has 4 cores and 16 GB; upstream runs these passes on 8 and
+#          16 cores), the clean-up of the runner's disk, and the 350 minute limit. Nothing in the
+#          Makefile is changed. To measure on the first run: duration, peak disk, and whether the
+#          per-package timeouts of the test targets hold on this runner size.
+name: "Full make on a hosted runner (fork only)"
+on:
+  push:
+    branches:
+      - 'full-make/**'
+
+permissions: read-all
+
+jobs:
+  full-make:
+    name: make (default goal)
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: ./.github/actions/clean-runner
+      - name: Install go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          cache: false
+          check-latest: true
+          go-version-file: .go-version
+      - name: Install go dependencies
+        run: |
+          cd $GITHUB_WORKSPACE
+          go mod download
+      - name: Install other dependencies
+        run: |
+          cd $GITHUB_WORKSPACE
+          make install-swag
+          sudo apt-get update
+          sudo apt-get install python3-jsonschema
+          make "${GITHUB_WORKSPACE}/hack/tools/bin/skopeo"
+          sudo cp hack/tools/bin/skopeo /usr/bin/skopeo
+          skopeo -v
+          make "${GITHUB_WORKSPACE}/hack/tools/bin/notation"
+          sudo cp hack/tools/bin/notation /usr/bin/notation
+          notation version
+      - uses: ./.github/actions/setup-localstack
+      - uses: ./.github/actions/setup-azurite
+      - name: What is being built
+        run: |
+          cd $GITHUB_WORKSPACE
+          git log -2 --format='%H %s'
+          git show --stat --format= HEAD~1
+          uname -srm; nproc; free -g | sed -n 2p; df -h / | sed -n 2p; go version
+      # The goals of the default target (`all`), in its order, up to the two large test passes, in two
+      # invocations: TestDynamoDB of pkg/storage/cache does not pass a second time on the same localstack
+      # (fixed table name), so the emulators are restarted in between, as upstream's test.yaml gives each
+      # pass its own. The devmode pass is left out: after the other goals its stress test takes 12 to 15
+      # minutes on this runner size, against a 15 minute limit, and it was cut in four runs of the earlier
+      # versions of this file (46458277132, 46458332789, 46460406420, 46477366210).
+      - name: make, first part (builds, checks, tests with extensions)
+        run: |
+          cd $GITHUB_WORKSPACE
+          make swaggercheck binary binary-minimal binary-debug cli bench exporter-minimal verify-config check check-gh-actions test-extended
+        env:
+          GOFLAGS: -p=2
+          S3MOCK_ENDPOINT: localhost:4566
+          DYNAMODBMOCK_ENDPOINT: http://localhost:4566
+          AWS_ACCESS_KEY_ID: fake
+          AWS_SECRET_ACCESS_KEY: fake
+          AZURITEMOCK_ENDPOINT: http://127.0.0.1:10000/devstoreaccount1
+      - uses: ./.github/actions/teardown-localstack
+      - uses: ./.github/actions/teardown-azurite
+      - uses: ./.github/actions/setup-localstack
+      - uses: ./.github/actions/setup-azurite
+      - name: make, second part (tests without extensions)
+        run: |
+          cd $GITHUB_WORKSPACE
+          make test-minimal
+        env:
+          GOFLAGS: -p=2
+          S3MOCK_ENDPOINT: localhost:4566
+          DYNAMODBMOCK_ENDPOINT: http://localhost:4566
+          AWS_ACCESS_KEY_ID: fake
+          AWS_SECRET_ACCESS_KEY: fake
+          AZURITEMOCK_ENDPOINT: http://127.0.0.1:10000/devstoreaccount1
+      - name: Disk after the run
+        if: always()
+        run: df -h / | sed -n 2p; du -sh ~/.cache/go-build 2>/dev/null || true

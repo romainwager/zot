@@ -1568,6 +1568,48 @@ func TestWrapperErrors(t *testing.T) {
 			So(err, ShouldNotBeNil)
 		})
 
+		Convey("SetUserGroups with unchanged groups doesn't take the user lock", func() {
+			userAc := reqCtx.NewUserAccessControl()
+			userAc.SetUsername("shared")
+
+			ctx := userAc.DeriveContext(context.Background())
+
+			err := metaDB.SetUserGroups(ctx, []string{"group1", "group2"})
+			So(err, ShouldBeNil)
+
+			// another request of the same user holds the lock
+			lock := metaDB.RS.NewMutex(metaDB.LocksKey + ":User:shared")
+			So(lock.Lock(), ShouldBeNil)
+
+			defer func() { _, _ = lock.Unlock() }()
+
+			sameCtx, cancelSame := context.WithTimeout(ctx, 200*time.Millisecond)
+			defer cancelSame()
+
+			err = metaDB.SetUserGroups(sameCtx, []string{"group2", "group1"})
+			So(err, ShouldBeNil)
+
+			changedCtx, cancelChanged := context.WithTimeout(ctx, 200*time.Millisecond)
+			defer cancelChanged()
+
+			err = metaDB.SetUserGroups(changedCtx, []string{"group3"})
+			So(err, ShouldNotBeNil)
+
+			groups, err := metaDB.GetUserGroups(ctx)
+			So(err, ShouldBeNil)
+			So(groups, ShouldResemble, []string{"group1", "group2"})
+
+			_, err = lock.Unlock()
+			So(err, ShouldBeNil)
+
+			err = metaDB.SetUserGroups(ctx, []string{"group3"})
+			So(err, ShouldBeNil)
+
+			groups, err = metaDB.GetUserGroups(ctx)
+			So(err, ShouldBeNil)
+			So(groups, ShouldResemble, []string{"group3"})
+		})
+
 		Convey("AddUserAPIKey bad context errors", func() {
 			uacKey := reqCtx.GetContextKey()
 			ctx := context.WithValue(context.Background(), uacKey, "bad context")

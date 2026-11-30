@@ -1059,6 +1059,44 @@ func TestWrapperErrors(t *testing.T) {
 			So(err, ShouldNotBeNil)
 		})
 
+		Convey("SetUserGroups with unchanged groups doesn't open a write transaction", func() {
+			userAc := reqCtx.NewUserAccessControl()
+			userAc.SetUsername("username")
+
+			ctx := userAc.DeriveContext(context.Background())
+
+			// the id of a read transaction is the id of the last committed write
+			lastWrite := func() int {
+				var txID int
+
+				err := boltdbWrapper.DB.View(func(tx *bbolt.Tx) error {
+					txID = tx.ID()
+
+					return nil
+				})
+				So(err, ShouldBeNil)
+
+				return txID
+			}
+
+			err := boltdbWrapper.SetUserGroups(ctx, []string{"group1", "group2"})
+			So(err, ShouldBeNil)
+
+			before := lastWrite()
+
+			err = boltdbWrapper.SetUserGroups(ctx, []string{"group2", "group1"})
+			So(err, ShouldBeNil)
+			So(lastWrite(), ShouldEqual, before)
+
+			err = boltdbWrapper.SetUserGroups(ctx, []string{"group3"})
+			So(err, ShouldBeNil)
+			So(lastWrite(), ShouldEqual, before+1)
+
+			groups, err := boltdbWrapper.GetUserGroups(ctx)
+			So(err, ShouldBeNil)
+			So(groups, ShouldResemble, []string{"group3"})
+		})
+
 		Convey("ToggleStarRepo bad context errors", func() {
 			uacKey := reqCtx.GetContextKey()
 			ctx := context.WithValue(context.Background(), uacKey, "bad context")

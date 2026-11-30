@@ -279,3 +279,50 @@ func TestRunScrubRepo(t *testing.T) {
 		So(os.Chmod(path.Join(dir, repoName), 0o755), ShouldBeNil)
 	})
 }
+
+func TestRunScrubRepoDeleted(t *testing.T) {
+	Convey("A repository which no longer exists has nothing to scrub", t, func(c C) {
+		logFile := test.MakeTempFile(t, "zot-log.txt")
+		logPath := logFile.Name()
+
+		dir := t.TempDir()
+		log := log.NewLoggerWithWriter("debug", io.MultiWriter(os.Stdout, logFile))
+		imgStore := local.NewImageStore(dir, false, false, log, monitoring.NewNopMetricServer(), nil, nil, nil, nil)
+
+		srcStorageCtlr := ociutils.GetDefaultStoreController(dir, log)
+
+		err := WriteImageToFileSystem(CreateRandomImage(), repoName, "0.0.1", srcStorageCtlr)
+		So(err, ShouldBeNil)
+		So(os.RemoveAll(path.Join(dir, repoName)), ShouldBeNil)
+
+		err = scrub.RunScrubRepo(context.Background(), imgStore, repoName, log)
+		So(err, ShouldBeNil)
+
+		data, err := os.ReadFile(logPath)
+		So(err, ShouldBeNil)
+		So(string(data), ShouldContainSubstring, "skipping scrub of "+path.Join(dir, repoName))
+		So(string(data), ShouldNotContainSubstring, "failed to run scrub for")
+	})
+
+	Convey("A repository which lost its index.json is still reported", t, func(c C) {
+		logFile := test.MakeTempFile(t, "zot-log.txt")
+		logPath := logFile.Name()
+
+		dir := t.TempDir()
+		log := log.NewLoggerWithWriter("debug", io.MultiWriter(os.Stdout, logFile))
+		imgStore := local.NewImageStore(dir, false, false, log, monitoring.NewNopMetricServer(), nil, nil, nil, nil)
+
+		srcStorageCtlr := ociutils.GetDefaultStoreController(dir, log)
+
+		err := WriteImageToFileSystem(CreateRandomImage(), repoName, "0.0.1", srcStorageCtlr)
+		So(err, ShouldBeNil)
+		So(os.Remove(path.Join(dir, repoName, "index.json")), ShouldBeNil)
+
+		err = scrub.RunScrubRepo(context.Background(), imgStore, repoName, log)
+		So(err, ShouldNotBeNil)
+
+		data, err := os.ReadFile(logPath)
+		So(err, ShouldBeNil)
+		So(string(data), ShouldContainSubstring, "failed to run scrub for "+path.Join(dir, repoName))
+	})
+}

@@ -1,0 +1,48 @@
+# devmode.yaml - a harness for the fork romainwager/zot only; it is not part of any branch sent upstream.
+#
+# Purpose: run `make test-devmode` exactly as upstream's job `test-run-devmode` of .github/workflows/test.yaml
+#          (at b518ae13) runs it: same runner label, same steps at the same action commits, the coverage
+#          upload left out. Used because the stress test of that goal timed out inside one long `make`
+#          (full-make.yaml), and this shows how it behaves in the job upstream's CI gives it.
+# Use:     a branch `full-make/<topic>` on the fork = the candidate commit plus one commit that adds this
+#          file as .github/workflows/devmode.yaml. Pushing the branch starts the run.
+name: "Development-mode tests as upstream runs them (fork only)"
+on:
+  push:
+    branches:
+      - 'full-make/**'
+
+permissions: read-all
+
+jobs:
+  test-run-devmode:
+    name: Running development-mode tests on Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          cache: false
+          check-latest: true
+          go-version-file: .go-version
+      - name: Cache go dependencies
+        id: cache-go-dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-mod-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-mod-
+      - name: Install go dependencies
+        if: steps.cache-go-dependencies.outputs.cache-hit != 'true'
+        run: |
+            cd $GITHUB_WORKSPACE
+            go mod download
+      - name: run zot development-mode unit tests (possibly using failure injection)
+        run: make test-devmode
+      - name: skopeo on the runner (fork only, after the goal)
+        if: always()
+        run: command -v skopeo; skopeo -v

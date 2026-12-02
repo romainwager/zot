@@ -1,0 +1,57 @@
+# calib-userlock.yaml - a harness for the fork romainwager/zot only; it is not part of any branch sent upstream.
+#
+# Purpose: find a relay delay and a number of concurrent clients for which authenticated GET /v2/ with one
+#          account on a redis metaDB fails without 77065e61 (#4792) and passes with it, on a hosted runner,
+#          before writing the e2e case of issue #4791. Builds zot at the parent of 77065e61 and at 77065e61
+#          (the build tags of the default build without ui) and runs .github/calib/calib-userlock.sh on each.
+# Use:     a branch `full-make/e2e-userlock-calib-<suffix>` on the fork = upstream main plus one commit that
+#          adds this file and .github/calib/. Pushing the branch starts the run.
+name: "Calibrate the user-lock e2e case (fork only)"
+on:
+  push:
+    branches:
+      - 'full-make/e2e-userlock-calib-*'
+
+permissions: read-all
+
+jobs:
+  calib:
+    name: Calibrate (${{ matrix.label }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: before-fix
+            ref: 4632e455fcaf19b884a3f550cf670333e64072e2
+          - label: with-fix
+            ref: 77065e61f98b2f86484fcadb7078926e1103ba29
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+          path: src
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          cache: false
+          check-latest: true
+          go-version-file: src/.go-version
+      - name: Build zot
+        working-directory: src
+        run: |
+          env CGO_ENABLED=0 GOEXPERIMENT=jsonv2 go build -o "$RUNNER_TEMP/zot" -trimpath \
+            -tags sync,search,scrub,metrics,lint,mgmt,profile,userprefs,imagetrust,events ./cmd/zot
+          git rev-parse HEAD
+          nproc; curl --version | head -1; command -v htpasswd
+      - name: Calibrate
+        run: bash harness/.github/calib/calib-userlock.sh "$RUNNER_TEMP/zot" ${{ matrix.label }} "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: calib-${{ matrix.label }}
+          path: ${{ runner.temp }}/out

@@ -1,0 +1,74 @@
+# full-make.yaml - a harness for the fork romainwager/zot only; it is not part of any branch sent upstream.
+#
+# Purpose: upstream's CONTRIBUTING asks for a full `make` on the source before a commit. The default goal
+#          cannot pass on macOS (two tests compare Linux error wordings) and its test passes are sized for
+#          larger machines than a laptop. This runs it on one of GitHub's hosted Linux runners, with the
+#          same preparation steps as upstream's own jobs in build.yaml and test.yaml (pinned to the same
+#          action commits). Its public run is the transcript the pull request links.
+# Use:     a branch `full-make/<topic>` on the fork = the candidate commit plus one commit that adds
+#          this file as .github/workflows/full-make.yaml. Pushing the branch starts the run. The
+#          candidate branch never holds this file.
+# The literal `make`: one invocation of the default target, with no storage emulator on the runner, as on
+#          a contributor's machine; the tests that need localstack or azurite skip themselves. The passes
+#          with the emulators are the runs of the earlier version of this file (branches `-r3`), where the
+#          goals ran in three invocations because TestDynamoDB does not pass twice on one localstack.
+# Not upstream's: GOFLAGS=-p=2 (a hosted runner has 4 cores and 16 GB; upstream runs these passes on 8 and
+#          16 cores), the clean-up of the runner's disk, and the 350 minute limit. Nothing in the
+#          Makefile is changed.
+name: "Full make on a hosted runner (fork only)"
+on:
+  push:
+    branches:
+      - 'full-make/**'
+
+permissions: read-all
+
+jobs:
+  full-make:
+    name: make (default goal)
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: ./.github/actions/clean-runner
+      - name: Install go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          cache: false
+          check-latest: true
+          go-version-file: .go-version
+      - name: Install go dependencies
+        run: |
+          cd $GITHUB_WORKSPACE
+          go mod download
+      - name: Install other dependencies
+        run: |
+          cd $GITHUB_WORKSPACE
+          make install-swag
+          sudo apt-get update
+          sudo apt-get install python3-jsonschema
+          make "${GITHUB_WORKSPACE}/hack/tools/bin/skopeo"
+          sudo cp hack/tools/bin/skopeo /usr/bin/skopeo
+          skopeo -v
+          make "${GITHUB_WORKSPACE}/hack/tools/bin/notation"
+          sudo cp hack/tools/bin/notation /usr/bin/notation
+          notation version
+      - name: What is being built
+        run: |
+          cd $GITHUB_WORKSPACE
+          git log -2 --format='%H %s'
+          git show --stat --format= HEAD~1
+          uname -srm; nproc; free -g | sed -n 2p; df -h / | sed -n 2p; go version
+      - name: make
+        run: |
+          cd $GITHUB_WORKSPACE
+          env | grep -c -E '^(S3MOCK|DYNAMODBMOCK|AZURITEMOCK|GCSMOCK)_ENDPOINT=' || true
+          make
+        env:
+          GOFLAGS: -p=2
+      - name: Disk after the run
+        if: always()
+        run: df -h / | sed -n 2p; du -sh ~/.cache/go-build 2>/dev/null || true

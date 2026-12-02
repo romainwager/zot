@@ -1,0 +1,89 @@
+# hostdeps-shard.yaml - a harness for the fork romainwager/zot only; it is not part of any branch sent upstream.
+#
+# Purpose: run the `host-deps` shard of upstream's blackbox suites on a hosted runner for a change that touches
+#          test/blackbox, before its commit is made. The two jobs are the `build` job and the `host-deps` entry
+#          of the `blackbox-ci` matrix of upstream's ecosystem-tools.yaml, with the same actions at the
+#          same pins, the same inputs and the same make command; only the trigger differs.
+#          One more step runs redis_authn.bats alone through upstream's `run-blackbox-tests` target, because
+#          test/blackbox/ci.sh deletes the log of a suite that passes: this step shows the result of its case.
+#          That step keeps bats' temporary directory (--no-tempdir-cleanup, --tempdir), and a last step prints,
+#          from the suite's own files, the status codes of the burst and the counts of lock errors, BoltDB
+#          fallback lines and status codes in zot's log, then uploads status-codes.txt and zot.log.
+# Use:     a branch `full-make/<topic>` on the fork = the stand-in commit of the change plus one commit
+#          that adds this file as .github/workflows/hostdeps-shard.yaml. Pushing the branch starts the run.
+name: "Blackbox host-deps shard on a hosted runner (fork only)"
+on:
+  push:
+    branches:
+      - 'full-make/**'
+
+permissions: read-all
+
+jobs:
+  build:
+    name: Build binaries and tools
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build-zot-binaries
+        with:
+          make-targets: binary binary-minimal cli bench blackbox-tools
+          artifact-name: ecosystem-bins-${{ github.sha }}
+          artifact-path: |
+            bin/
+            hack/tools/
+
+  blackbox-host-deps:
+    name: Blackbox CI (host-deps)
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-prebuilt-binaries
+        with:
+          artifact-name: ecosystem-bins-${{ github.sha }}
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          cache: false
+          check-latest: true
+          go-version-file: .go-version
+      - uses: ./.github/actions/setup-ecosystem-tools
+        with:
+          with-docker: "true"
+          with-crio: "false"
+          with-npm: "true"
+          with-userns: "true"
+          with-valkey: "true"
+          with-mitmproxy: "true"
+      - name: Run blackbox CI shard
+        run: |
+          make run-blackbox-ci-shard SHARD=host-deps USE_PREBUILT=1
+      - name: Run redis_authn.bats alone, each case shown
+        if: always()
+        run: |
+          make run-blackbox-tests BATS_TEST_FILE_PATH=test/blackbox/redis_authn.bats USE_PREBUILT=1 \
+            BATS_FLAGS="--print-output-on-failure --no-tempdir-cleanup --tempdir $RUNNER_TEMP/bats-redis-authn"
+      - name: Report what zot logged in that step
+        if: always()
+        run: |
+          d="$RUNNER_TEMP/bats-redis-authn"; mkdir -p "$RUNNER_TEMP/report"
+          log=$(find "$d" -name zot.log | head -1); codes=$(find "$d" -name status-codes.txt | head -1)
+          echo "zot.log: ${log:-none}"; echo "status-codes.txt: ${codes:-none}"
+          if [ -n "$codes" ]; then echo "burst status codes:"; sort "$codes" | uniq -c; cp "$codes" "$RUNNER_TEMP/report/"; fi
+          if [ -n "$log" ]; then
+            echo "lines: $(wc -l < "$log")"
+            echo "\"failed to acquire redis lock\": $(grep -c 'failed to acquire redis lock' "$log" || true)"
+            echo "\"will default to boltdb\": $(grep -c 'will default to boltdb' "$log" || true)"
+            echo "statusCode values in the request lines:"; grep -o '"statusCode":[0-9]*' "$log" | sort | uniq -c
+            cp "$log" "$RUNNER_TEMP/report/"
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: redis-authn-alone-${{ github.sha }}
+          path: ${{ runner.temp }}/report/
+          if-no-files-found: warn

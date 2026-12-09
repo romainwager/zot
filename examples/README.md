@@ -76,7 +76,7 @@ includes supported field aliases where the config loader accepts them.
 | `log` | object | Log level, primary log output, and audit log output. |
 | `extensions` | object | Optional sync, search, UI, metrics, scrub, lint, image trust, API key, management, and event-recorder settings. |
 | `scheduler` | object | Background task scheduler settings such as worker count. |
-| `cluster` | object | Scale-out members, cluster hash key, and cluster TLS settings. |
+| `cluster` | object | Scale-out members, cluster hash key, cluster TLS, and optional read fallback settings. |
 | `goVersion`, `commit`, `releaseTag`, `binaryType` | string | Build metadata fields populated by zot; they are not normally set in user configuration files. |
 
 The sections below describe the most common settings and point to working
@@ -1882,3 +1882,28 @@ Images that the [sync](#sync) extension copies from an upstream registry are lin
 ```
 
 `skipSyncedImages` defaults to `false`.
+
+## Cluster
+
+In a scale-out cluster over shared storage, set `cluster.readFallback` to `true` on each member at startup to allow
+cached reads when the owning member cannot be resolved or dialed. It defaults to `false`. Enable it only when all
+members read the same repository storage; it does not replicate data between independent stores.
+
+```json
+"cluster": {
+  "members": ["10.0.0.1:8080", "10.0.0.2:8080"],
+  "hashKey": "loremipsumdolors",
+  "readFallback": true
+}
+```
+
+Fallback serves `GET` for tags and referrers and `GET`/`HEAD` for manifests and blobs. It does not fetch missing
+content, refresh tags from an upstream registry, resume upload sessions, or retry writes. A local miss returns the
+local not-found response, while blob redirects and ranged responses retain their normal behavior.
+
+Fallback reads skip API-level write and coordination hooks (on-demand sync, blob streaming, blob hydration on read,
+and manifest download bookkeeping), so fallback pulls are not recorded for download statistics or pull-based retention.
+If remote `dedupe` is enabled, resolving a zero-byte placeholder whose cached origin is missing still runs
+`ImageStore` cache repair. `cluster` settings are read at startup and are not updated by config reload. Before
+downgrading to a zot binary that does not support `cluster.readFallback`, remove that key from the configuration file
+(even if set to `false`), because older binaries reject unknown keys.

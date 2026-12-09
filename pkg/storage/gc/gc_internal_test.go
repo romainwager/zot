@@ -4516,9 +4516,15 @@ func TestGCTaskGeneratorStorageErrClasses(t *testing.T) {
 					gen, hooks, imgStore := newGenerator()
 					ctx := context.Background()
 
-					hooks.AddFault(storageerrclass.Fault{
-						Op: storageerrclass.OpList, Path: path.Join(imgStore.RootDir(), "b"), Err: tc.mark(errGC),
-					})
+					if backend.SingleWalkRepos {
+						hooks.AddFault(storageerrclass.Fault{
+							Op: storageerrclass.OpWalk, Path: imgStore.RootDir(), Err: tc.mark(errGC),
+						})
+					} else {
+						hooks.AddFault(storageerrclass.Fault{
+							Op: storageerrclass.OpList, Path: path.Join(imgStore.RootDir(), "b"), Err: tc.mark(errGC),
+						})
+					}
 
 					visited := map[string]int{}
 					err := runGCGenerator(ctx, gen, visited)

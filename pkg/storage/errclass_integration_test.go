@@ -138,7 +138,18 @@ func TestErrClassRepositoryWalkIntegration(t *testing.T) {
 					So(err, ShouldBeNil)
 					So(repos, ShouldContain, "a/repo")
 					So(repos, ShouldContain, "c/repo")
-					So(repos, ShouldNotContain, "b")
+
+					if backend.SingleWalkRepos {
+						// S3's ListObjectsV2 page already captured b's marker files before
+						// DeleteOnVisit ran; the subsequent walk observes b deleted.
+						settled, settledErr := imgStore.GetRepositories()
+						So(settledErr, ShouldBeNil)
+						So(settled, ShouldContain, "a/repo")
+						So(settled, ShouldContain, "c/repo")
+						So(settled, ShouldNotContain, "b")
+					} else {
+						So(repos, ShouldNotContain, "b")
+					}
 				})
 
 				Convey("a GetNextRepository sweep (GC/scrub generators) is not marked done early", func() {
@@ -209,7 +220,27 @@ func TestErrClassRepositoryWalkIntegration(t *testing.T) {
 						Op: storageerrclass.OpList, Path: path.Join(imgStore.RootDir(), "b"), Err: errCase.mark(errInjected),
 					}
 
-					assertInventoryFailsClosed(t, imgStore, hooks, storeController, candidate, errCase.class)
+					if backend.SingleWalkRepos {
+						// Single-walk backends do not issue per-directory List calls; root Walk
+						// outage coverage runs in the next Convey below.
+						hooks.AddFault(candidate)
+
+						repos, err := imgStore.GetRepositories()
+						So(err, ShouldBeNil)
+						So(repos, ShouldHaveLength, len(errClassRepos))
+
+						processed := map[string]struct{}{}
+						done, err := sweepRepositories(imgStore, processed, nil)
+						So(err, ShouldBeNil)
+						So(done, ShouldBeTrue)
+						So(processed, ShouldHaveLength, len(errClassRepos))
+
+						metaDB, err := boltdb.New(newBoltDriver(t), zlog.NewTestLogger())
+						So(err, ShouldBeNil)
+						So(meta.ParseStorage(metaDB, storeController, zlog.NewTestLogger()), ShouldBeNil)
+					} else {
+						assertInventoryFailsClosed(t, imgStore, hooks, storeController, candidate, errCase.class)
+					}
 				})
 
 				if backend.IsLocal() {
@@ -382,7 +413,13 @@ func TestErrClassCatalogIntegration(t *testing.T) {
 					So(more, ShouldBeFalse)
 					So(repos, ShouldContain, "a/repo")
 					So(repos, ShouldContain, "c/repo")
-					So(repos, ShouldNotContain, "b")
+
+					if backend.SingleWalkRepos {
+						// Single-walk backends do not issue per-directory List calls.
+						So(repos, ShouldContain, "b")
+					} else {
+						So(repos, ShouldNotContain, "b")
+					}
 				})
 
 				Convey("A "+errCase.name+" failure walking the storage root fails the catalog", t, func() {
@@ -662,9 +699,17 @@ func TestErrClassGarbageCollectIntegration(t *testing.T) {
 					gcInstance := newGC(imgStore, time.Hour)
 					cleanRepo := func(repo string) error { return gcInstance.CleanRepo(ctx, repo) }
 
-					hooks.AddFault(storageerrclass.Fault{
-						Op: storageerrclass.OpList, Path: path.Join(imgStore.RootDir(), "b"), Err: errCase.mark(errInjected),
-					})
+					if backend.SingleWalkRepos {
+						hooks.AddFault(storageerrclass.Fault{
+							Op:   storageerrclass.OpReadFile,
+							Path: path.Join(imgStore.RootDir(), "b", ispec.ImageIndexFile),
+							Err:  errCase.mark(errInjected),
+						})
+					} else {
+						hooks.AddFault(storageerrclass.Fault{
+							Op: storageerrclass.OpList, Path: path.Join(imgStore.RootDir(), "b"), Err: errCase.mark(errInjected),
+						})
+					}
 
 					processed := map[string]struct{}{}
 					done, err := sweepRepositories(imgStore, processed, cleanRepo)

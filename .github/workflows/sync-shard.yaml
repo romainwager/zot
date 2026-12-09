@@ -1,0 +1,60 @@
+# sync-shard.yaml - a harness for the fork romainwager/zot only; it is not part of any branch sent upstream.
+#
+# Purpose: run the `sync` shard of upstream's blackbox suites on a hosted runner for a change in code that
+#          its suites exercise (among them scrub.bats and garbage_collect.bats), before its commit is
+#          made. The two jobs are the `build` job and the `sync` entry
+#          of the `blackbox-ci` matrix of upstream's ecosystem-tools.yaml, with the same actions at the
+#          same pins and the same make command; only the trigger differs.
+# Use:     a branch `full-make/<topic>` on the fork = the stand-in commit of the change plus one commit
+#          that adds this file as .github/workflows/sync-shard.yaml. Pushing the branch starts the run.
+name: "Blackbox sync shard on a hosted runner (fork only)"
+on:
+  push:
+    branches:
+      - 'full-make/**'
+
+permissions: read-all
+
+jobs:
+  build:
+    name: Build binaries and tools
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build-zot-binaries
+        with:
+          make-targets: binary binary-minimal cli bench blackbox-tools
+          artifact-name: ecosystem-bins-${{ github.sha }}
+          artifact-path: |
+            bin/
+            hack/tools/
+
+  blackbox-sync:
+    name: Blackbox CI (sync)
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-prebuilt-binaries
+        with:
+          artifact-name: ecosystem-bins-${{ github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          cache: false
+          check-latest: true
+          go-version-file: .go-version
+      - uses: ./.github/actions/setup-ecosystem-tools
+        with:
+          with-docker: "true"
+          with-crio: "false"
+          with-npm: "false"
+          with-userns: "false"
+          with-valkey: "false"
+          with-mitmproxy: "false"
+      - name: Run blackbox CI shard
+        run: |
+          make run-blackbox-ci-shard SHARD=sync USE_PREBUILT=1

@@ -4516,9 +4516,15 @@ func TestGCTaskGeneratorStorageErrClasses(t *testing.T) {
 					gen, hooks, imgStore := newGenerator()
 					ctx := context.Background()
 
-					hooks.AddFault(storageerrclass.Fault{
-						Op: storageerrclass.OpList, Path: path.Join(imgStore.RootDir(), "b"), Err: tc.mark(errGC),
-					})
+					if backend.SingleWalkRepos {
+						hooks.AddFault(storageerrclass.Fault{
+							Op: storageerrclass.OpWalk, Path: imgStore.RootDir(), Err: tc.mark(errGC),
+						})
+					} else {
+						hooks.AddFault(storageerrclass.Fault{
+							Op: storageerrclass.OpList, Path: path.Join(imgStore.RootDir(), "b"), Err: tc.mark(errGC),
+						})
+					}
 
 					visited := map[string]int{}
 					err := runGCGenerator(ctx, gen, visited)
@@ -4554,6 +4560,14 @@ func TestGCTaskGeneratorStorageErrClasses(t *testing.T) {
 					So(errors.Is(err, zerr.ErrStorageTransient), ShouldBeTrue)
 					So(errors.Is(err, zerr.ErrStorageMissing), ShouldBeFalse)
 					So(gen.IsDone(), ShouldBeFalse)
+					So(visited, ShouldNotContainKey, "c/repo")
+				} else if backend.SingleWalkRepos {
+					// S3's ListObjectsV2 page already captured b's marker files before
+					// DeleteOnVisit ran, so GetNextRepository yields b and CleanRepo
+					// observes it gone with ErrRepoNotFound.
+					So(errors.Is(err, zerr.ErrRepoNotFound), ShouldBeTrue)
+					So(gen.IsDone(), ShouldBeFalse)
+					So(visited, ShouldNotContainKey, "b")
 					So(visited, ShouldNotContainKey, "c/repo")
 				} else {
 					So(err, ShouldBeNil)
